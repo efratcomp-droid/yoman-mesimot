@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type { Category, Task } from '../types/database'
 import type { SyncStatus } from '../store/tasks'
 import MainScreen from './MainScreen'
+import { toDateOnly } from '../lib/formatDate'
 
 interface MockTasksState {
   tasks: Task[]
@@ -93,6 +94,7 @@ describe('MainScreen', () => {
     tasksState.clearError.mockClear()
     tasksState.load.mockClear()
     tasksState.markDone.mockClear()
+    tasksState.addTask.mockClear()
     tasksState.softDeleteTask.mockClear()
     categoriesState.categories = []
     categoriesState.status = 'ready'
@@ -209,6 +211,91 @@ describe('MainScreen', () => {
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog', { name: 'עריכת משימה' })).not.toBeInTheDocument()
   })
+  describe('creating a task from pasted text', () => {
+    const pasted = 'חשבונית מס 4471\nספק: דפוס השרון\nדחוף, לתשלום מחר'
+
+    async function pasteAndParse(text: string) {
+      const user = userEvent.setup()
+      await user.click(screen.getByRole('button', { name: 'הדבקת טקסט' }))
+      const area = screen.getByRole('textbox', { name: 'טקסט להדבקה' })
+      if (text) {
+        await user.click(area)
+        await user.paste(text)
+      }
+      await user.click(screen.getByRole('button', { name: 'נתח' }))
+      return user
+    }
+
+    it('opens the parsed text as a suggestion and saves nothing until confirmed', async () => {
+      categoriesState.categories = [
+        makeCategory({ id: 'cat-finance', name: 'כספים' }),
+        makeCategory({ id: 'cat-ops', name: 'תפעול', position: 1 }),
+      ]
+      render(<MainScreen onOpenSettings={onOpenSettings} />)
+
+      const user = await pasteAndParse(pasted)
+
+      const dialog = screen.getByRole('dialog', { name: 'משימה מהטקסט' })
+      expect(within(dialog).getByLabelText('כותרת')).toHaveValue('חשבונית מס 4471')
+      expect(within(dialog).getByLabelText('הערות')).toHaveValue(
+        'ספק: דפוס השרון\nדחוף, לתשלום מחר',
+      )
+      expect(within(dialog).getByLabelText('קטגוריה')).toHaveValue('cat-finance')
+      expect(within(dialog).getByLabelText('עדיפות')).toHaveValue('1')
+      const tomorrow = new Date()
+      tomorrow.setDate(tomorrow.getDate() + 1)
+      expect(within(dialog).getByLabelText('תאריך יעד')).toHaveValue(toDateOnly(tomorrow))
+      expect(tasksState.addTask).not.toHaveBeenCalled()
+
+      await user.clear(within(dialog).getByLabelText('כותרת'))
+      await user.type(within(dialog).getByLabelText('כותרת'), 'לשלם לדפוס השרון')
+      await user.click(within(dialog).getByRole('button', { name: 'הוספת המשימה' }))
+
+      expect(tasksState.addTask).toHaveBeenCalledWith({
+        title: 'לשלם לדפוס השרון',
+        notes: 'ספק: דפוס השרון\nדחוף, לתשלום מחר',
+        categoryId: 'cat-finance',
+        priority: 1,
+        dueDate: toDateOnly(tomorrow),
+      })
+      expect(
+        screen.queryByRole('dialog', { name: 'משימה מהטקסט' }),
+      ).not.toBeInTheDocument()
+    })
+
+    it('opens with only a title when nothing else is found', async () => {
+      render(<MainScreen onOpenSettings={onOpenSettings} />)
+      await pasteAndParse('להתקשר לאבי')
+
+      const dialog = screen.getByRole('dialog', { name: 'משימה מהטקסט' })
+      expect(within(dialog).getByLabelText('כותרת')).toHaveValue('להתקשר לאבי')
+      expect(within(dialog).getByLabelText('קטגוריה')).toHaveValue('')
+      expect(within(dialog).getByLabelText('עדיפות')).toHaveValue('2')
+      expect(within(dialog).getByLabelText('תאריך יעד')).toHaveValue('')
+    })
+
+    it('drops the suggestion when it is cancelled', async () => {
+      render(<MainScreen onOpenSettings={onOpenSettings} />)
+      const user = await pasteAndParse(pasted)
+
+      const dialog = screen.getByRole('dialog', { name: 'משימה מהטקסט' })
+      await user.click(within(dialog).getByRole('button', { name: 'ביטול' }))
+
+      expect(
+        screen.queryByRole('dialog', { name: 'משימה מהטקסט' }),
+      ).not.toBeInTheDocument()
+      expect(tasksState.addTask).not.toHaveBeenCalled()
+    })
+
+    it('asks for text instead of opening an empty suggestion', async () => {
+      render(<MainScreen onOpenSettings={onOpenSettings} />)
+      await pasteAndParse('')
+
+      expect(screen.getByRole('status')).toHaveTextContent('לא נמצא כאן טקסט למשימה')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+  })
+
   it('hides the category bar with fewer than two categories, and shows it with two', async () => {
     render(<MainScreen onOpenSettings={onOpenSettings} />)
     await screen.findByText('אין משימות לתאריך של היום.')

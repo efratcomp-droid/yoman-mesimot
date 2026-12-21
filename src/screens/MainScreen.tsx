@@ -6,6 +6,8 @@ import { FILTERS, filterTasks, sortTasks, type FilterKey } from '../lib/taskFilt
 import TaskRow from '../components/TaskRow'
 import QuickAddBar from '../components/QuickAddBar'
 import TaskEditPanel from '../components/TaskEditPanel'
+import TaskSuggestionPanel from '../components/TaskSuggestionPanel'
+import type { ParsedTask } from '../lib/parseTaskText'
 import CategoryFilterBar from '../components/CategoryFilterBar'
 import {
   ALL_CATEGORIES,
@@ -50,6 +52,7 @@ function MainScreen({ onOpenSettings }: MainScreenProps) {
   const [filter, setFilter] = useState<FilterKey>('today')
   const [storedCategoryId, setStoredCategoryId] = useState(readStoredCategoryFilter)
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null)
+  const [suggestion, setSuggestion] = useState<ParsedTask | null>(null)
   const today = toDateOnly(new Date())
 
   useEffect(() => {
@@ -191,6 +194,7 @@ function MainScreen({ onOpenSettings }: MainScreenProps) {
         error={error}
         onDismissError={clearError}
         onAdd={addTask}
+        onParsed={setSuggestion}
       />
 
       {editingTask && (
@@ -200,6 +204,15 @@ function MainScreen({ onOpenSettings }: MainScreenProps) {
           onUpdate={updateTask}
           onDelete={softDeleteTask}
           onClose={() => setEditingTaskId(null)}
+        />
+      )}
+
+      {suggestion && (
+        <TaskSuggestionPanel
+          suggestion={suggestion}
+          categories={categories}
+          onSave={addTask}
+          onClose={() => setSuggestion(null)}
         />
       )}
     </div>
