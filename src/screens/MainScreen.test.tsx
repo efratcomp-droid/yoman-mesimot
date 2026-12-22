@@ -46,6 +46,13 @@ const { tasksState, categoriesState, unsubscribeMock } = vi.hoisted(() => ({
   unsubscribeMock: vi.fn(),
 }))
 
+const { taskFromImage } = vi.hoisted(() => ({ taskFromImage: vi.fn() }))
+
+vi.mock('../lib/imageTask', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/imageTask')>()),
+  taskFromImage,
+}))
+
 vi.mock('../store/tasks', () => ({
   useTasksStore: <T,>(selector: (state: MockTasksState) => T): T => selector(tasksState),
 }))
@@ -294,6 +301,75 @@ describe('MainScreen', () => {
       expect(screen.getByRole('status')).toHaveTextContent('לא נמצא כאן טקסט למשימה')
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
+  })
+
+  it('moves the paste and photo buttons aside while a title is typed', async () => {
+    render(<MainScreen onOpenSettings={onOpenSettings} />)
+    const user = userEvent.setup()
+    const input = screen.getByPlaceholderText('הוספת משימה חדשה…')
+
+    await user.type(input, 'משימה')
+    expect(screen.queryByRole('button', { name: 'הדבקת טקסט' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'יצירת משימה מתמונה' }),
+    ).not.toBeInTheDocument()
+
+    await user.clear(input)
+    expect(screen.getByRole('button', { name: 'הדבקת טקסט' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'יצירת משימה מתמונה' })).toBeInTheDocument()
+  })
+
+  it('creates a suggestion from a photo and saves nothing until confirmed', async () => {
+    taskFromImage.mockResolvedValueOnce({
+      status: 'ok',
+      suggestion: {
+        title: 'פגישה עם הספק',
+        notes: 'להביא הצעת מחיר',
+        categoryId: null,
+        priority: 2,
+        dueDate: null,
+      },
+    })
+    render(<MainScreen onOpenSettings={onOpenSettings} />)
+    const user = userEvent.setup()
+
+    await user.click(screen.getByRole('button', { name: 'יצירת משימה מתמונה' }))
+    await user.upload(
+      screen.getByLabelText('צילום מסמך'),
+      new File([new Uint8Array([1])], 'IMG_1.jpg', { type: 'image/jpeg' }),
+    )
+
+    const dialog = await screen.findByRole('dialog', { name: 'משימה מהטקסט' })
+    expect(within(dialog).getByLabelText('כותרת')).toHaveValue('פגישה עם הספק')
+    expect(within(dialog).getByLabelText('הערות')).toHaveValue('להביא הצעת מחיר')
+    expect(tasksState.addTask).not.toHaveBeenCalled()
+    // The photo options close once the suggestion is up.
+    expect(screen.queryByLabelText('צילום מסמך')).not.toBeInTheDocument()
+
+    await user.click(within(dialog).getByRole('button', { name: 'הוספת המשימה' }))
+    expect(tasksState.addTask).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'פגישה עם הספק' }),
+    )
+  })
+
+  it('switches from a photo with no text to pasting', async () => {
+    taskFromImage.mockResolvedValueOnce({ status: 'empty' })
+    render(<MainScreen onOpenSettings={onOpenSettings} />)
+    const user = userEvent.setup()
+
+    await user.click(screen.getByRole('button', { name: 'יצירת משימה מתמונה' }))
+    await user.upload(
+      screen.getByLabelText('בחירה מהגלריה'),
+      new File([new Uint8Array([1])], 'IMG_1.jpg', { type: 'image/jpeg' }),
+    )
+    await screen.findByRole('status')
+    // The bar has its own "הדבקת טקסט"; this is the one offered with the message.
+    const offered = screen
+      .getAllByRole('button', { name: 'הדבקת טקסט' })
+      .find((button) => !button.hasAttribute('aria-expanded'))!
+    await user.click(offered)
+
+    expect(screen.getByRole('textbox', { name: 'טקסט להדבקה' })).toBeInTheDocument()
   })
 
   it('hides the category bar with fewer than two categories, and shows it with two', async () => {

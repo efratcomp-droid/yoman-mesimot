@@ -4,6 +4,8 @@ import type { Category, Priority } from '../types/database'
 import type { SyncStatus } from '../store/tasks'
 import ErrorBanner from './ErrorBanner'
 import { parseTaskText, type ParsedTask } from '../lib/parseTaskText'
+import CameraIcon from './CameraIcon'
+import ImageTaskPanel from './ImageTaskPanel'
 
 const FOCUS_RING =
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-plum'
@@ -52,13 +54,23 @@ function QuickAddBar({
   const [categoryId, setCategoryId] = useState('')
   const [priority, setPriority] = useState<Priority>(2)
   const [dueDate, setDueDate] = useState('')
-  const [showPaste, setShowPaste] = useState(false)
+  const [panel, setPanel] = useState<'none' | 'paste' | 'image'>('none')
+  const showPaste = panel === 'paste'
   const [pastedText, setPastedText] = useState('')
   const [pasteHint, setPasteHint] = useState<string | null>(null)
 
   const togglePaste = () => {
-    setShowPaste((value) => !value)
+    setPanel((value) => (value === 'paste' ? 'none' : 'paste'))
     setPasteHint(null)
+  }
+
+  const toggleImage = () => {
+    setPanel((value) => (value === 'image' ? 'none' : 'image'))
+  }
+
+  const openSuggestion = (suggestion: ParsedTask) => {
+    onParsed(suggestion)
+    setPanel('none')
   }
 
   // Only opens a suggestion; the task is created from the panel, never here.
@@ -68,10 +80,9 @@ function QuickAddBar({
       setPasteHint('לא נמצא כאן טקסט למשימה. הדביקי את הטקסט מהמסמך ונסי שוב.')
       return
     }
-    onParsed(suggestion)
+    openSuggestion(suggestion)
     setPastedText('')
     setPasteHint(null)
-    setShowPaste(false)
   }
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -119,15 +130,40 @@ function QuickAddBar({
           >
             +
           </button>
-          <button
-            type="button"
-            aria-expanded={showPaste}
-            onClick={togglePaste}
-            className={`flex min-h-11 flex-none items-center justify-center rounded-[11px] border border-line bg-lilac px-3 text-[13px] font-medium whitespace-nowrap text-plum ${FOCUS_RING}`}
-          >
-            הדבקת טקסט
-          </button>
+          {/* Alternatives to typing, so they step aside while typing: on a
+              phone they would otherwise squeeze the field to a third of the
+              row, and quick typing is what this bar is for. */}
+          {(!title || panel !== 'none') && (
+            <>
+              <button
+                type="button"
+                aria-expanded={showPaste}
+                onClick={togglePaste}
+                className={`flex min-h-11 flex-none items-center justify-center rounded-[11px] border border-line bg-lilac px-3 text-[13px] font-medium whitespace-nowrap text-plum ${FOCUS_RING}`}
+              >
+                הדבקת טקסט
+              </button>
+              <button
+                type="button"
+                aria-label="יצירת משימה מתמונה"
+                aria-expanded={panel === 'image'}
+                onClick={toggleImage}
+                className={`flex h-11 w-11 flex-none items-center justify-center rounded-[11px] border border-line bg-lilac text-plum ${FOCUS_RING}`}
+              >
+                <CameraIcon />
+              </button>
+            </>
+          )}
         </form>
+
+        {panel === 'image' && (
+          <ImageTaskPanel
+            categories={categories}
+            onParsed={openSuggestion}
+            onPasteInstead={() => setPanel('paste')}
+            onClose={() => setPanel('none')}
+          />
+        )}
 
         {showPaste && (
           <div className="flex flex-col gap-2 pt-2">

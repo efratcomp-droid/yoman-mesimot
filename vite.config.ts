@@ -1,6 +1,6 @@
 /// <reference types="vitest/config" />
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, readFileSync } from 'node:fs'
+import { copyFileSync, createReadStream, existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -15,6 +15,85 @@ const SUPABASE_URL_PATTERN = /^https:\/\/[a-z0-9-]+\.supabase\.(co|in)\//i
 
 /** GitHub Pages serves this repo from a project subpath, not the domain root. */
 const BASE = '/yoman-mesimot/'
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function packageVersion(dir: string): string {
+  const pkg = JSON.parse(
+    readFileSync(resolve(__dirname, 'node_modules', dir, 'package.json'), 'utf8'),
+  ) as { version: string }
+  return pkg.version
+}
+
+/**
+ * Text recognition files: Tesseract's worker, its WebAssembly engine and the
+ * Hebrew model. They are served from this site, never from a CDN, so a photo
+ * is read with nothing leaving the device and nothing fetched from anyone
+ * else. The folder is named after the three package versions: the service
+ * worker caches these files cache-first, and an upgrade must change the URL
+ * or the old copy would be served forever.
+ */
+const OCR_DIR = `ocr/tjs-${packageVersion('tesseract.js')}_core-${packageVersion(
+  'tesseract.js-core',
+)}_heb-${packageVersion('@tesseract.js-data/heb')}`
+
+/** Served path -> file in node_modules. Only the LSTM engine builds are
+ * shipped (the app always asks for OEM.LSTM_ONLY); the worker picks the one
+ * the device supports, so a phone downloads exactly one of the three. */
+const OCR_FILES: Record<string, string> = {
+  'worker.min.js': 'tesseract.js/dist/worker.min.js',
+  'core/tesseract-core-lstm.wasm.js': 'tesseract.js-core/tesseract-core-lstm.wasm.js',
+  'core/tesseract-core-simd-lstm.wasm.js':
+    'tesseract.js-core/tesseract-core-simd-lstm.wasm.js',
+  'core/tesseract-core-relaxedsimd-lstm.wasm.js':
+    'tesseract.js-core/tesseract-core-relaxedsimd-lstm.wasm.js',
+  // best_int is Tesseract's own default for LSTM-only: a quarter of the size
+  // of the float model, with the same recognition network.
+  'lang/heb.traineddata.gz': '@tesseract.js-data/heb/4.0.0_best_int/heb.traineddata.gz',
+}
+
+function ocrSource(file: string): string {
+  return resolve(__dirname, 'node_modules', OCR_FILES[file])
+}
+
+/** Emits the OCR files into dist/ on build, and serves them in dev. */
+function ocrAssets(): Plugin {
+  const prefix = `${BASE}${OCR_DIR}/`
+  return {
+    name: 'ocr-assets',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const path = req.url?.split('?')[0] ?? ''
+        if (!path.startsWith(prefix)) {
+          next()
+          return
+        }
+        const file = path.slice(prefix.length)
+        if (!(file in OCR_FILES) || !existsSync(ocrSource(file))) {
+          res.statusCode = 404
+          res.end()
+          return
+        }
+        res.setHeader(
+          'Content-Type',
+          file.endsWith('.js') ? 'text/javascript' : 'application/gzip',
+        )
+        createReadStream(ocrSource(file)).pipe(res)
+      })
+    },
+    generateBundle() {
+      for (const file of Object.keys(OCR_FILES)) {
+        this.emitFile({
+          type: 'asset',
+          fileName: `${OCR_DIR}/${file}`,
+          source: readFileSync(ocrSource(file)),
+        })
+      }
+    },
+  }
+}
 
 /**
  * A visible build identity, so it is possible to tell from the device itself
@@ -65,9 +144,11 @@ export default defineConfig({
   base: BASE,
   define: {
     __APP_VERSION__: JSON.stringify(resolveBuildVersion()),
+    __OCR_ASSET_PATH__: JSON.stringify(`${BASE}${OCR_DIR}/`),
   },
   plugins: [
     react(),
+    ocrAssets(),
     VitePWA({
       registerType: 'autoUpdate',
       // The generated registerSW.js only registers once, on `load`. An iOS
@@ -102,6 +183,11 @@ export default defineConfig({
         // Precached so the shell opens instantly and works with no network.
         // HTML is deliberately absent: see the navigation route below.
         globPatterns: ['**/*.{js,css,svg,png,ico,woff,woff2}'],
+        // The OCR files (about 4.5MB a device) are left out of the precache:
+        // precaching would download them at install, for every update, even
+        // if a photo is never taken. They are cached on first use instead,
+        // by the cache-first route below. The OCR code chunk goes with them.
+        globIgnores: ['ocr/**', 'assets/tesseract-*.js'],
         cleanupOutdatedCaches: true,
         // Both are what make an update land without a reinstall: the new
         // worker activates instead of waiting for every tab to close, and it
@@ -140,6 +226,20 @@ export default defineConfig({
             },
           },
           {
+            // Fetched only when a photo is first read, then kept: the model
+            // and engine are large and never change under the same URL (the
+            // folder name carries their versions). maxEntries keeps the
+            // current set of files plus room for one superseded set while it
+            // ages out, so an upgrade does not leave the old 4.5MB behind.
+            urlPattern: new RegExp(`${escapeRegExp(BASE)}(?:ocr/|assets/tesseract-)`),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'ocr-assets',
+              expiration: { maxEntries: 8, purgeOnQuotaError: true },
+              cacheableResponse: { statuses: [200] },
+            },
+          },
+          {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\//,
             handler: 'StaleWhileRevalidate',
             options: { cacheName: 'google-fonts-stylesheets' },
@@ -160,6 +260,20 @@ export default defineConfig({
     // 404.html stays out of the precache manifest.
     spaFallback(),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        // A stable name for the lazily loaded OCR library, so the service
+        // worker can tell it apart from the app shell (see globIgnores).
+        manualChunks(id) {
+          if (id.includes('node_modules/tesseract.js/')) {
+            return 'tesseract'
+          }
+          return undefined
+        },
+      },
+    },
+  },
   test: {
     environment: 'jsdom',
     globals: true,
